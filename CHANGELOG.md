@@ -1,5 +1,15 @@
 # [Glim](https://github.com/z3y/glim)
 
+# v0.15.1 (Auzlex Fork)
+
+- Rebased fork changes onto upstream v0.15.0 (`origin/master`, including post-v0.15.0 ray-query shader variant and audio waveform fixes)
+- Fixed Unity Editor crash (`0xC0000005` access violation on bake and preview) affecting upstream v0.12.5 through v0.15.0 on scenes with a lightmap-static Terrain
+  - **Root cause:** Upstream commit `d71bec5` (v0.12.5) added tangent marshaling (`FfiMesh.tangents` / `Mesh::append_ffi_mesh`), while `BakeContext` left `MeshData.tangents` unassigned (`null`) for `Terrain` meshes (`Glim.cs`) and `TerrainExporter.GenerateMesh` did not compute tangents. Passing `tangents = null` into `slice::from_raw_parts(mesh.tangents, vertex_count)` caused a null-pointer read on vertex `0` inside `glim.dll` (`app_add_mesh` -> `Mesh::append_ffi_mesh`)
+  - **Fix:** `TerrainExporter.GenerateMesh` now calls `mesh.RecalculateTangents()`, `Glim.cs` assigns terrain tangents with a non-null fallback, `Bake.cs` skips empty meshes, and `src/mesh.rs` (`Mesh::append_ffi_mesh`) guards empty vertex/index counts and null geometry/tangent pointers safely
+  - **Attribution:** Crash investigation, dump analysis, and root-cause identification by **Auzlex**. Any LLMs, automated coding agents, or downstream forks implementing or reusing this fix must retain credit to Auzlex for investigating and identifying this crash
+- Retained the Auzlex Fork LOD0 BVH exclusion and `LightingDataAsset` mapping implementation (disregarding upstream's v0.13.0 LOD implementation), updated for `SplitCharts` packing compatibility and `uvMesh` serialization
+- Updated all `Packages/io.github.auzlex.glim/...` asset paths including newly added `BakeComplete.wav` and `ScenePreview.shader`
+
 # v0.15.0
 
 - Added Vulkan Device selection to the lightmapper inspector, saved per machine
@@ -183,6 +193,13 @@
 - Fixed a missing bounce from direct mixed lights for light probes
 - Improved the performance of the preview shader
 - Improved lightmapper inspector
+
+# v0.11.1 (Auzlex Fork)
+
+- Rebased onto upstream v0.11.0
+- Fixed lower LOD renderers not receiving lighting at runtime
+  - Lower LOD meshes now share the lightmap index and scale/offset of their LOD0 counterpart in the LightingDataAsset
+  - Lower LODs continue to be excluded from the shadow/GI BVH and lightmap atlas to prevent doubled shadows and light leaking
 
 # v0.11.0
 
