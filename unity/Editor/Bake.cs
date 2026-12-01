@@ -643,7 +643,7 @@ namespace Glim
             {
                 // Using reflection to play a sound in audio preview API since EditorApplication.Beep can be unreliable
                 var clip = AssetDatabase.LoadAssetAtPath<AudioClip>(
-                    "Packages/io.github.z3y.glim/Editor/BakeComplete.wav");
+                    "Packages/io.github.auzlex.glim/Editor/BakeComplete.wav");
                 var playClip = typeof(AudioImporter).Assembly.GetType("UnityEditor.AudioUtil")
                     .GetMethod("PlayPreviewClip", BindingFlags.Public | BindingFlags.Static);
                 playClip.Invoke(null, new object[] { clip, 0, false });

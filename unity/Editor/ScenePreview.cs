@@ -18,7 +18,7 @@ namespace Glim
     {
         const double ResizeDelay = 0.15;
         const string ScalePrefKey = "Glim.PreviewWindow.Scale";
-        const string ShaderPath = "Packages/io.github.z3y.glim/Editor/ScenePreview.shader";
+        const string ShaderPath = "Packages/io.github.auzlex.glim/Editor/ScenePreview.shader";
         static readonly int ZWriteId = Shader.PropertyToID("_ZWrite");
 
         internal static readonly float[] Scales = { 1f, 0.75f, 0.5f, 0.25f };

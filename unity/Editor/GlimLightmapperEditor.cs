@@ -393,7 +393,7 @@ namespace Glim
                     .Distinct()
                     .ToArray();
 
-                var lightMeshMat = AssetDatabase.LoadAssetAtPath<Material>("Packages/io.github.z3y.glim/Editor/LightMesh.mat");
+                var lightMeshMat = AssetDatabase.LoadAssetAtPath<Material>("Packages/io.github.auzlex.glim/Editor/LightMesh.mat");
 
                 foreach (var l in lights)
                 {
