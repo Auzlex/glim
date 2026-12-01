@@ -961,6 +961,12 @@ namespace Glim
                     {
                         var data = ctx.sceneMesh[i];
 
+                        if (data.vertices == null || data.vertices.Length == 0 ||
+                            data.indices == null || data.indices.Length == 0)
+                        {
+                            continue;
+                        }
+
                         Debug.Assert(data.lightmapUVs.Length == data.mainUVs.Length);
 
                         unsafe

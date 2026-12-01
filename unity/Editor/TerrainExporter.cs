@@ -86,6 +86,9 @@ namespace Glim
             mesh.uv = uvs;
             mesh.triangles = triangles.ToArray();
             mesh.RecalculateNormals();
+            // Compute tangents so terrain meshes do not submit null tangents to native FFI
+            // (crash root cause investigated and identified by Auzlex; retain attribution if reusing).
+            mesh.RecalculateTangents();
             // mesh.RecalculateBounds();
             return mesh;
         }

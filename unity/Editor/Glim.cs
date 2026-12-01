@@ -813,6 +813,18 @@ namespace Glim
 
                 var mesh = TerrainExporter.GenerateMesh(data, position, step: 4);
 
+                // Ensure terrain always provides non-null tangents to native FFI (prevents 0xC0000005 crash
+                // introduced in upstream v0.12.5; investigated by Auzlex - retain credit if reused).
+                var terrainTangents = mesh.tangents;
+                if (terrainTangents == null || terrainTangents.Length != mesh.vertices.Length)
+                {
+                    terrainTangents = new Vector4[mesh.vertices.Length];
+                    for (int ti = 0; ti < terrainTangents.Length; ti++)
+                    {
+                        terrainTangents[ti] = new Vector4(1f, 0f, 0f, 1f);
+                    }
+                }
+
                 GlimLightmapGroup terrainGroup = null;
                 var selector = terrain.GetComponent<GlimLightmapGroupSelector>();
                 if (selector && selector.group)
@@ -834,6 +846,7 @@ namespace Glim
                     normals = mesh.normals,
                     lightmapUVs = mesh.uv,
                     mainUVs = mesh.uv,
+                    tangents = terrainTangents,
                     indices = mesh.triangles,
                     groupIndex = groupIndex,
                     backfaceGI = false,
@@ -1319,6 +1332,7 @@ namespace Glim
                 if (hasTangents)
                 {
                     mesh.GetTangents(tangents);
+                    hasTangents = tangents.Count == vertices.Count;
                 }
 
 
@@ -1499,7 +1513,7 @@ namespace Glim
                         Debug.LogError($"GameObject {mr.name} with Mesh {mesh.name} has an invalid mesh.", mr.gameObject);
                         continue;
                     }
-                    // todo tangents for terrain
+
                     var data = new MeshData
                     {
                         vertices = localVertices.ToArray(),

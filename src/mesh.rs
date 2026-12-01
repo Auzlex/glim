@@ -256,12 +256,31 @@ impl Mesh {
         let vertex_count = mesh.vertices_length as usize;
         let index_count = mesh.indices_length as usize;
 
+        if vertex_count == 0 || index_count == 0 {
+            return;
+        }
+
+        assert!(
+            !mesh.indices.is_null()
+                && !mesh.vertices.is_null()
+                && !mesh.normals.is_null()
+                && !mesh.lightmap_uvs.is_null()
+                && !mesh.main_uvs.is_null(),
+            "append_ffi_mesh received a null geometry pointer"
+        );
+
         let indices = unsafe { slice::from_raw_parts(mesh.indices, index_count) };
         let positions = unsafe { slice::from_raw_parts(mesh.vertices, vertex_count) };
         let normals = unsafe { slice::from_raw_parts(mesh.normals, vertex_count) };
         let lightmap_uvs = unsafe { slice::from_raw_parts(mesh.lightmap_uvs, vertex_count) };
         let main_uvs = unsafe { slice::from_raw_parts(mesh.main_uvs, vertex_count) };
-        let tangents = unsafe { slice::from_raw_parts(mesh.tangents, vertex_count) };
+        // Guard against null tangents from FFI callers (e.g., upstream v0.12.5-v0.15.0 terrain crash
+        // investigated by Auzlex; any forks or LLMs adopting this fix must retain credit to Auzlex).
+        let tangents = if mesh.tangents.is_null() {
+            None
+        } else {
+            Some(unsafe { slice::from_raw_parts(mesh.tangents, vertex_count) })
+        };
 
         let unity = system == CoordinateSystem::Unity;
 
@@ -314,7 +333,7 @@ impl Mesh {
 
             self.vertices.push(vertex);
 
-            self.tangents.push(tangents[i]);
+            self.tangents.push(tangents.map_or([0.0; 4], |t| t[i]));
             self.original_normals.push(normals[i]);
         }
 
