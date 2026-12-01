@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -441,41 +442,76 @@ namespace Glim
 
             Array.Sort(allSelectors, (a, b) => GetDepth(b.transform).CompareTo(GetDepth(a.transform)));
 
-            // Only LOD0 gets baked. Lower LODs share the LOD0 uv space: they get the same lightmap
-            // and scale offset as the LOD0 renderer they belong to, so LOD0 can't use split charts.
-            var lodGroups = rootObjects.SelectMany(x => x.GetComponentsInChildren<LODGroup>(false));
-            var lowerLods = new Dictionary<MeshRenderer, List<MeshRenderer>>(); // LOD0 -> lower LODs
-            var lowerLodSet = new HashSet<MeshRenderer>();
-            foreach (var lodGroup in lodGroups)
+            // --- Build the set of lower-LOD renderers and map them to their LOD0 counterparts ---
+            // Lower-LOD meshes must be excluded from BOTH the shadow/GI BVH (ExtractMeshData)
+            // AND the lightmap UV atlas to prevent doubled shadows, self-occlusion, and light leaking.
+            // However, their MeshRenderers must still receive lighting data so they do not render
+            // black at runtime when the LODGroup switches detail levels. They share the lightmap
+            // region (index and scaleOffset) of the corresponding LOD0 renderer.
+            var lowerLodRenderers = new HashSet<MeshRenderer>();
+            var lod0ToLowerLods = new Dictionary<MeshRenderer, List<MeshRenderer>>();
+
+            var allLodGroups = rootObjects
+                .SelectMany(x => x.GetComponentsInChildren<LODGroup>(false))
+                .Where(lg => lg.enabled && lg.gameObject.activeInHierarchy);
+
+            foreach (var lodGroup in allLodGroups)
             {
                 var lods = lodGroup.GetLODs();
-                if (lods.Length < 2) continue;
+                if (lods == null || lods.Length <= 1) continue;
 
-                var lod0 = lods[0].renderers.OfType<MeshRenderer>().ToArray();
+                var lod0Renderers = lods[0].renderers
+                    ?.OfType<MeshRenderer>()
+                    .Where(mr => mr != null && Glim.IsLightmapStatic(mr))
+                    .ToList();
+
+                if (lod0Renderers == null || lod0Renderers.Count == 0) continue;
 
                 for (int i = 1; i < lods.Length; i++)
                 {
-                    var lodRenderers = lods[i].renderers.OfType<MeshRenderer>().ToArray();
-                    for (int j = 0; j < lodRenderers.Length; j++)
+                    var renderers = lods[i].renderers;
+                    if (renderers == null) continue;
+
+                    for (int rIdx = 0; rIdx < renderers.Length; rIdx++)
                     {
-                        var mr = lodRenderers[j];
-                        if (!mr || lod0.Contains(mr)) continue;
-
-                        // always excluded from the bake, even without a LOD0 to share with
-                        lowerLodSet.Add(mr);
-
-                        if (lod0.Length == 0) continue;
-
-                        // match renderers by index when LOD0 has several of them
-                        var parent = lod0[Mathf.Min(j, lod0.Length - 1)];
-                        if (!parent) continue;
-
-                        if (!lowerLods.TryGetValue(parent, out var list))
+                        if (renderers[rIdx] is MeshRenderer mr && mr != null && !lod0Renderers.Contains(mr))
                         {
-                            list = new List<MeshRenderer>();
-                            lowerLods[parent] = list;
+                            lowerLodRenderers.Add(mr);
+
+                            // Only map renderers that participate in static lightmapping with lightmaps
+                            if (mr.receiveGI != ReceiveGI.Lightmaps ||
+                                !GameObjectUtility.GetStaticEditorFlags(mr.gameObject).HasFlag(StaticEditorFlags.ContributeGI) ||
+                                !mr.enabled || !mr.gameObject.activeInHierarchy ||
+                                !mr.GetComponent<MeshFilter>())
+                            {
+                                continue;
+                            }
+
+                            // Match with corresponding LOD0 renderer:
+                            // 1. By normalized name without LOD suffix
+                            // 2. By array index
+                            // 3. Fallback to first LOD0 renderer
+                            string cleanName = CleanLodName(mr.gameObject.name);
+                            MeshRenderer match = lod0Renderers.FirstOrDefault(l0 => CleanLodName(l0.gameObject.name) == cleanName);
+                            if (match == null && rIdx < lod0Renderers.Count)
+                            {
+                                match = lod0Renderers[rIdx];
+                            }
+                            if (match == null)
+                            {
+                                match = lod0Renderers[0];
+                            }
+
+                            if (match != null)
+                            {
+                                if (!lod0ToLowerLods.TryGetValue(match, out var lowerList))
+                                {
+                                    lowerList = new List<MeshRenderer>();
+                                    lod0ToLowerLods[match] = lowerList;
+                                }
+                                lowerList.Add(mr);
+                            }
                         }
-                        list.Add(mr);
                     }
                 }
             }
@@ -488,7 +524,7 @@ namespace Glim
                 if (selector.group == null) continue;
 
                 var renderers = selector.GetComponentsInChildren<MeshRenderer>(false)
-                    .Where(x => !lowerLodSet.Contains(x) && Glim.IsLightmapStatic(x));
+                    .Where(x => Glim.IsLightmapStatic(x) && !lowerLodRenderers.Contains(x));
 
                 foreach (var r in renderers)
                 {
@@ -504,12 +540,14 @@ namespace Glim
                 }
             }
 
-            var allRenderers = rootObjects.SelectMany(x => x.GetComponentsInChildren<MeshRenderer>(false));
+            var allRenderers = rootObjects
+                .SelectMany(x => x.GetComponentsInChildren<MeshRenderer>(false))
+                .Where(mr => !lowerLodRenderers.Contains(mr));
 
             var unclaimedRenderers = new List<MeshRenderer>();
             foreach (var r in allRenderers)
             {
-                if (claimed.Contains(r) || lowerLodSet.Contains(r))
+                if (claimed.Contains(r))
                 {
                     continue;
                 }
@@ -571,7 +609,7 @@ namespace Glim
                                     throw new OperationCanceledException("UV packing cancelled");
                                 }
                                 // lower LODs reuse the LOD0 scale offset, so LOD0 can't be split
-                                rendererSplit[rendererIndex] = !(r is MeshRenderer lodMr && lowerLods.ContainsKey(lodMr)) && Glim.UseSplitCharts(r, split);
+                                rendererSplit[rendererIndex] = !(r is MeshRenderer lodMr && lod0ToLowerLods.ContainsKey(lodMr)) && Glim.UseSplitCharts(r, split);
                                 var mf = r.GetComponent<MeshFilter>();
                                 var t = r.GetComponent<Transform>();
 
@@ -698,67 +736,51 @@ namespace Glim
                 //     Bake.bakeMessages.AppendLine($"Group {groupIndex} using cached lightmap UVs");
                 // }
 
-                // lower LODs aren't baked, they use the LOD0 lightmap and scale offset
-                var savedRenderers = new List<MeshRenderer>(rendererArray);
-                foreach (var lod0 in rendererArray)
-                {
-                    if (!lowerLods.TryGetValue(lod0, out var lodList)) continue;
-
-                    foreach (var lod in lodList)
-                    {
-                        if (!Glim.IsLightmapStatic(lod)) continue;
-
-                        lod.enlightenVertexStream = null;
-                        lod.additionalVertexStreams = null;
-                        lod.lightmapScaleOffset = lod0.lightmapScaleOffset;
-                        EditorUtility.SetDirty(lod);
-                        savedRenderers.Add(lod);
-                    }
-                }
-
                 bool saveGroup = !(config.is_preview || lightmapGroup.discard);
 
                 if (saveGroup)
                 {
+                    int totalEntries = rendererArray.Length;
+                    foreach (var mr in rendererArray)
+                    {
+                        if (lod0ToLowerLods.TryGetValue(mr, out var lowerList))
+                        {
+                            totalEntries += lowerList.Count;
+                        }
+                    }
+
                     var rendererDataIds = lda.FindProperty("m_LightmappedRendererDataIDs");
                     var rendererData = lda.FindProperty("m_LightmappedRendererData");
-                    rendererDataIds.arraySize += savedRenderers.Count;
-                    rendererData.arraySize += savedRenderers.Count;
+                    rendererDataIds.arraySize += totalEntries;
+                    rendererData.arraySize += totalEntries;
 
-                    for (int i = 0; i < savedRenderers.Count; i++)
+                    int curOffset = mrDataOffset;
+
+                    for (int i = 0; i < rendererArray.Length; i++)
                     {
-                        MeshRenderer mr = savedRenderers[i];
+                        MeshRenderer mr = rendererArray[i];
                         var scaleOffset = mr.lightmapScaleOffset;
+                        Mesh uvMesh = lightmapGroup.packingType != UVPackingType.None && mr.enlightenVertexStream
+                            ? mr.enlightenVertexStream
+                            : null;
 
-                        var ids = rendererDataIds.GetArrayElementAtIndex(mrDataOffset + i);
-                        var lmData = rendererData.GetArrayElementAtIndex(mrDataOffset + i);
+                        // Primary / LOD0 renderer
+                        WriteRendererToLda(mr, scaleOffset, groupIndex, rendererDataIds, rendererData, curOffset++, lda.targetObject, uvMesh);
 
-                        var soi = LightingData.ObjectToSOI(mr);
-
-                        ids.Next(true);
-                        ids.longValue = soi.MainLFID;
-                        ids.Next(false);
-                        ids.longValue = soi.PrefabLFID;
-
-                        lmData.FindPropertyRelative("lightmapIndex").intValue = (int)groupIndex;
-                        lmData.FindPropertyRelative("lightmapST").vector4Value = scaleOffset;
-                        lmData.FindPropertyRelative("lightmapSTDynamic").vector4Value = new Vector4(1, 1, 0, 0);
-
-                        lmData.FindPropertyRelative("terrainDynamicUVST").vector4Value = scaleOffset;
-                        lmData.FindPropertyRelative("terrainChunkDynamicUVST").vector4Value = scaleOffset;
-
-                        lmData.FindPropertyRelative("lightmapIndexDynamic").intValue = 65535;
-
-                        var uvMeshProp = lmData.FindPropertyRelative("uvMesh");
-                        if (lightmapGroup.packingType != UVPackingType.None && mr.enlightenVertexStream)
+                        // Lower LOD renderers sharing this LOD0's lightmap
+                        if (lod0ToLowerLods.TryGetValue(mr, out var lowerList))
                         {
-                            Mesh uvMesh = mr.enlightenVertexStream;
-                            AssetDatabase.AddObjectToAsset(uvMesh, lda.targetObject);
-                            uvMeshProp.objectReferenceValue = uvMesh;
-                        }
-                        else
-                        {
-                            uvMeshProp.objectReferenceValue = null;
+                            foreach (var lowerMr in lowerList)
+                            {
+                                if (lowerMr == null) continue;
+
+                                lowerMr.enlightenVertexStream = null;
+                                lowerMr.additionalVertexStreams = null;
+                                lowerMr.lightmapScaleOffset = scaleOffset;
+                                EditorUtility.SetDirty(lowerMr);
+
+                                WriteRendererToLda(lowerMr, scaleOffset, groupIndex, rendererDataIds, rendererData, curOffset++, lda.targetObject, null);
+                            }
                         }
                     }
 
@@ -1032,6 +1054,53 @@ namespace Glim
             cubeToOctahedralMat.SetTexture("_Cube", null);
 
             return pixels;
+        }
+
+        private static string CleanLodName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return string.Empty;
+            return Regex.Replace(name, @"(?i)(_|\b)lod\d+(\b|_)?", "");
+        }
+
+        private static void WriteRendererToLda(
+            Renderer r,
+            Vector4 scaleOffset,
+            uint groupIndex,
+            SerializedProperty rendererDataIds,
+            SerializedProperty rendererData,
+            int index,
+            Object ldaTarget,
+            Mesh uvMesh)
+        {
+            var ids = rendererDataIds.GetArrayElementAtIndex(index);
+            var lmData = rendererData.GetArrayElementAtIndex(index);
+
+            var soi = LightingData.ObjectToSOI(r);
+
+            ids.Next(true);
+            ids.longValue = soi.MainLFID;
+            ids.Next(false);
+            ids.longValue = soi.PrefabLFID;
+
+            lmData.FindPropertyRelative("lightmapIndex").intValue = (int)groupIndex;
+            lmData.FindPropertyRelative("lightmapST").vector4Value = scaleOffset;
+            lmData.FindPropertyRelative("lightmapSTDynamic").vector4Value = new Vector4(1, 1, 0, 0);
+
+            lmData.FindPropertyRelative("terrainDynamicUVST").vector4Value = scaleOffset;
+            lmData.FindPropertyRelative("terrainChunkDynamicUVST").vector4Value = scaleOffset;
+
+            lmData.FindPropertyRelative("lightmapIndexDynamic").intValue = 65535;
+
+            var uvMeshProp = lmData.FindPropertyRelative("uvMesh");
+            if (uvMesh != null)
+            {
+                AssetDatabase.AddObjectToAsset(uvMesh, ldaTarget);
+                uvMeshProp.objectReferenceValue = uvMesh;
+            }
+            else
+            {
+                uvMeshProp.objectReferenceValue = null;
+            }
         }
     }
 
